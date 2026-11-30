@@ -401,8 +401,8 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
       </div>
       <div class="scard" id="roster-card" style="display:none">
         <div class="scard-hd" style="display:flex;align-items:center;gap:8px">
-          <span class="scard-title" style="flex:1">📋 Phân công cố định</span>
-          <button onclick="openRoster()" style="padding:6px 12px;border-radius:10px;border:none;background:var(--blue);color:#fff;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Thiết lập</button>
+          <span class="scard-title" style="flex:1">📋 Fixed Roster</span>
+          <button onclick="openRoster()" style="padding:6px 12px;border-radius:10px;border:none;background:var(--blue);color:#fff;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Set up</button>
         </div>
         <div id="roster-summary" style="padding:4px 14px 14px"></div>
       </div>
@@ -663,25 +663,25 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
 <div class="mo" id="m-roster">
   <div class="msheet" style="max-height:88vh">
     <div class="mhandle"></div>
-    <div class="mhd"><span class="mtitle">📋 Phân công cố định</span><button class="mclose" onclick="cm('m-roster')">✕</button></div>
+    <div class="mhd"><span class="mtitle">📋 Fixed Roster</span><button class="mclose" onclick="cm('m-roster')">✕</button></div>
     <div class="mbody" style="padding-bottom:16px">
       <div class="fld">
-        <label>Nhân viên</label>
+        <label>Employee</label>
         <select id="ros-user" onchange="rosRenderDays()"></select>
       </div>
       <div id="ros-days" style="margin-top:4px"></div>
       <div id="ros-msg"></div>
       <div style="display:flex;gap:8px;margin-top:14px">
-        <button onclick="rosClearAll()" style="padding:12px 14px;border-radius:12px;border:1px solid var(--red-b);background:var(--red-bg);color:var(--red);font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Xoá lịch</button>
-        <button onclick="rosSave()" style="flex:1;padding:12px;border-radius:12px;border:none;background:var(--blue);color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit">Lưu phân công</button>
+        <button onclick="rosClearAll()" style="padding:12px 14px;border-radius:12px;border:1px solid var(--red-b);background:var(--red-bg);color:var(--red);font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Clear</button>
+        <button onclick="rosSave()" style="flex:1;padding:12px;border-radius:12px;border:none;background:var(--blue);color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit">Save roster</button>
       </div>
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
         <div style="font-size:12px;color:var(--text2);line-height:1.6;margin-bottom:10px">
-          Ca được tạo ở trạng thái <b>Pending</b> — chưa tính lương cho tới khi bạn duyệt.
-          Mỗi tuần chỉ tạo một lần, nên ca bạn đã xoá sẽ không tự hiện lại.
-          Không tạo cho ngày đã qua.
+          Shifts are created as <b>Pending</b> — they don't count toward payroll until you approve them.
+          Each week is generated once, so a shift you delete won't come back.
+          Past dates are never filled in.
         </div>
-        <button onclick="rosGenerateManual()" style="width:100%;padding:11px;border-radius:12px;border:1px solid var(--border);background:#f9fafb;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Tạo ca cho tuần đang xem</button>
+        <button onclick="rosGenerateManual()" style="width:100%;padding:11px;border-radius:12px;border:1px solid var(--border);background:#f9fafb;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Generate shifts for the week shown</button>
       </div>
     </div>
   </div>
@@ -1489,7 +1489,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.4.1';
+var APP_VER='1.4.2';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -1979,8 +1979,8 @@ var ROSTER=[];                 // [{username,dow,checkIn,checkOut}] — dow: 0=S
 var ROSTER_LOADED=false;
 var ROSTER_GEN_TRIED={};       // weekStart -> true, so we ask the server once per session
 // Monday-first display order mapped onto JS getDay() numbers.
-var ROS_DOW=[{d:1,n:'Thứ 2'},{d:2,n:'Thứ 3'},{d:3,n:'Thứ 4'},{d:4,n:'Thứ 5'},
-             {d:5,n:'Thứ 6'},{d:6,n:'Thứ 7'},{d:0,n:'Chủ nhật'}];
+var ROS_DOW=[{d:1,n:'Mon'},{d:2,n:'Tue'},{d:3,n:'Wed'},{d:4,n:'Thu'},
+             {d:5,n:'Fri'},{d:6,n:'Sat'},{d:0,n:'Sun'}];
 
 // Monday of the week containing ds (or today), as 'yyyy-MM-dd'.
 function rosWeekStart(ds){
@@ -2019,11 +2019,11 @@ function renderRosterSummary(){
   card.style.display='';
 
   if(!ROSTER_LOADED){
-    box.innerHTML='<div style="font-size:12px;color:var(--text2)">Chưa kết nối được bảng phân công — cần cài <b>Code-gs-roster.gs</b> vào Apps Script.</div>';
+    box.innerHTML='<div style="font-size:12px;color:var(--text2)">Cannot reach the roster — update <b>Code.gs</b> in Apps Script and redeploy.</div>';
     return;
   }
   if(!ROSTER.length){
-    box.innerHTML='<div style="font-size:12px;color:var(--text2)">Chưa có phân công. Bấm <b>Thiết lập</b> để chọn nhân viên và giờ làm cố định.</div>';
+    box.innerHTML='<div style="font-size:12px;color:var(--text2)">No roster yet. Tap <b>Set up</b> to give an employee fixed hours.</div>';
     return;
   }
 
@@ -2040,7 +2040,7 @@ function renderRosterSummary(){
     var times={};
     rows.forEach(function(t){ var k=t.checkIn+'–'+(t.checkOut||'?'); times[k]=(times[k]||0)+1; });
     var keys=Object.keys(times);
-    var timeLabel=keys.length===1?keys[0]:keys.sort(function(a,b){return times[b]-times[a];})[0]+' +'+(keys.length-1)+' khác';
+    var timeLabel=keys.length===1?keys[0]:keys.sort(function(a,b){return times[b]-times[a];})[0]+' +'+(keys.length-1)+' other';
     return '<div style="display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border)">'+
       '<div style="width:30px;height:30px;border-radius:50%;background:var(--blue-bg);color:var(--blue);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">'+escHtmlPk((un[0]||'?').toUpperCase())+'</div>'+
       '<div style="flex:1;min-width:0">'+
@@ -2070,18 +2070,59 @@ function rosRenderDays(){
   box.innerHTML=ROS_DOW.map(function(x){
     var t=mine[x.d], on=!!t;
     return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border)">'+
-      '<label style="display:flex;align-items:center;gap:7px;width:84px;flex-shrink:0;cursor:pointer">'+
+      '<label style="display:flex;align-items:center;gap:7px;width:68px;flex-shrink:0;cursor:pointer">'+
         '<input type="checkbox" id="ros-on-'+x.d+'" '+(on?'checked':'')+' onchange="rosToggleDay('+x.d+')" style="width:17px;height:17px;accent-color:var(--blue)">'+
         '<span style="font-size:13px;font-weight:600">'+x.n+'</span>'+
       '</label>'+
       '<input type="time" id="ros-in-'+x.d+'" value="'+(t?escHtmlPk(t.checkIn):'09:00')+'" '+(on?'':'disabled')+
-        ' style="flex:1;min-width:0;padding:7px 8px;border-radius:9px;border:1px solid var(--border);font-size:13px;font-family:inherit;'+(on?'':'opacity:.4')+'">'+
+        ' onchange="rosUpdateTotal()" style="flex:1;min-width:0;padding:7px 8px;border-radius:9px;border:1px solid var(--border);font-size:13px;font-family:inherit;'+(on?'':'opacity:.4')+'">'+
       '<span style="font-size:12px;color:var(--text3)">–</span>'+
       '<input type="time" id="ros-out-'+x.d+'" value="'+(t?escHtmlPk(t.checkOut):'17:00')+'" '+(on?'':'disabled')+
-        ' style="flex:1;min-width:0;padding:7px 8px;border-radius:9px;border:1px solid var(--border);font-size:13px;font-family:inherit;'+(on?'':'opacity:.4')+'">'+
+        ' onchange="rosUpdateTotal()" style="flex:1;min-width:0;padding:7px 8px;border-radius:9px;border:1px solid var(--border);font-size:13px;font-family:inherit;'+(on?'':'opacity:.4')+'">'+
     '</div>';
   }).join('')+
-  '<div style="margin-top:10px"><button onclick="rosCopyMonToAll()" style="padding:7px 12px;border-radius:9px;border:1px solid var(--border);background:#f9fafb;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit">Áp giờ Thứ 2 cho các ngày đang bật</button></div>';
+  '<div style="margin-top:10px"><button onclick="rosCopyMonToAll()" style="padding:7px 12px;border-radius:9px;border:1px solid var(--border);background:#f9fafb;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit">Copy Mon times to enabled days</button></div>'+
+  '<div id="ros-total" style="margin-top:12px"></div>';
+  rosUpdateTotal();
+}
+
+// Live cost of the pattern on screen. Uses the same calcGross/calcHrsStr as the
+// payroll report, and getDayMult returns 1x for every day under this store's
+// flat internal payroll — so this figure is exact, not an approximation.
+function rosUpdateTotal(){
+  var box=g('ros-total'); if(!box) return;
+  var un=g('ros-user')?g('ros-user').value:'';
+  var u=(ALL_USERS_CACHE||[]).find(function(x){return x.username===un;})||{};
+  var days=rosCollect();
+
+  var mode=getShiftRateMode({},u);            // no override on a template row
+  var totHrs=0, totPay=0;
+  days.forEach(function(d){
+    var hrs=calcHrsStr(d.checkIn,d.checkOut);
+    totHrs+=hrs;
+    totPay+=calcGross(hrs,u,1,mode);          // flat 1x, same as payroll
+  });
+
+  if(!days.length){
+    box.innerHTML='<div style="padding:11px 13px;border-radius:12px;background:var(--bg);font-size:12px;color:var(--text2)">No days selected.</div>';
+    return;
+  }
+
+  var rateLine = mode==='daily'
+    ? 'Daily rate '+fmtAUD(parseFloat(u.dailyRate)||0)+' × '+days.length+' day'+(days.length===1?'':'s')
+    : fmtAUD(parseFloat(u.hourlyRate)||0)+'/hr × '+totHrs.toFixed(1)+' hrs';
+
+  box.innerHTML=
+    '<div style="padding:12px 14px;border-radius:12px;background:var(--blue-bg);border:1px solid var(--blue-b)">'+
+      '<div style="display:flex;align-items:baseline;gap:8px">'+
+        '<span style="font-size:12px;color:var(--text2);font-weight:600">Weekly total</span>'+
+        '<div style="flex:1"></div>'+
+        '<span style="font-size:18px;font-weight:800;color:var(--blue)">'+fmtAUD(totPay)+'</span>'+
+      '</div>'+
+      '<div style="font-size:11px;color:var(--text2);margin-top:3px">'+
+        days.length+' day'+(days.length===1?'':'s')+' · '+totHrs.toFixed(1)+' hrs · '+escHtmlPk(rateLine)+
+      '</div>'+
+    '</div>';
 }
 
 function rosToggleDay(d){
@@ -2090,6 +2131,7 @@ function rosToggleDay(d){
     var el=g('ros-'+k+'-'+d);
     if(el){ el.disabled=!on; el.style.opacity=on?'1':'.4'; }
   });
+  rosUpdateTotal();
 }
 
 function rosCopyMonToAll(){
@@ -2101,7 +2143,8 @@ function rosCopyMonToAll(){
     g('ros-in-'+x.d).value=ci.value;
     g('ros-out-'+x.d).value=co.value;
   });
-  toast('Đã áp giờ Thứ 2','ok');
+  rosUpdateTotal();
+  toast("Copied Monday's times",'ok');
 }
 
 function rosCollect(){
@@ -2117,31 +2160,31 @@ function rosCollect(){
 
 function rosSave(){
   var un=g('ros-user').value;
-  if(!un){ showMsg('ros-msg','err','Chọn nhân viên trước'); return; }
+  if(!un){ showMsg('ros-msg','err','Pick an employee first'); return; }
   var days=rosCollect();
-  ov('Đang lưu...');
+  ov('Saving...');
   api('saveShiftTemplate',{username:un,days:JSON.stringify(days),actingUser:rosActing()}).then(function(r){
     hov();
-    if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Lưu thất bại — đã cài Code-gs-roster.gs chưa?')); return; }
+    if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Save failed — is Code.gs up to date in Apps Script?')); return; }
     ROSTER=ROSTER.filter(function(t){return t.username!==un;})
                  .concat(days.map(function(d){return {username:un,dow:d.dow,checkIn:d.checkIn,checkOut:d.checkOut};}));
     ROSTER_LOADED=true;
     renderRosterSummary();
-    showMsg('ros-msg','ok','✅ Đã lưu '+days.length+' ngày');
+    showMsg('ros-msg','ok','✅ Saved '+days.length+' day'+(days.length===1?'':'s'));
   });
 }
 
 function rosClearAll(){
   var un=g('ros-user').value;
   if(!un) return;
-  if(!confirm('Xoá toàn bộ phân công của nhân viên này?')) return;
-  ov('Đang xoá...');
+  if(!confirm("Clear this employee's whole roster?")) return;
+  ov('Clearing...');
   api('saveShiftTemplate',{username:un,days:'[]',actingUser:rosActing()}).then(function(r){
     hov();
-    if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Xoá thất bại')); return; }
+    if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Clear failed')); return; }
     ROSTER=ROSTER.filter(function(t){return t.username!==un;});
     renderRosterSummary(); rosRenderDays();
-    showMsg('ros-msg','ok','✅ Đã xoá');
+    showMsg('ros-msg','ok','✅ Cleared');
   });
 }
 
@@ -2167,14 +2210,14 @@ function rosGenerate(weekStart,opts){
   api('generateRoster',p).then(function(r){
     if(opts.loud) writeEnd();
     if(!r||!r.ok){
-      if(opts.loud) toast((r&&r.msg)||'Không tạo được — đã cài Code-gs-roster.gs chưa?','err',4200);
+      if(opts.loud) toast((r&&r.msg)||'Could not generate — is Code.gs up to date in Apps Script?','err',4200);
       ROSTER_GEN_TRIED[weekStart]=false;   // let a later attempt retry
       return;
     }
     var n=rosAbsorb(r.rows);
-    if(n){ renderPayroll(); renderPayrollCal(); renderStaffDash(); toast('Đã tạo '+n+' ca từ phân công','ok',3000); }
+    if(n){ renderPayroll(); renderPayrollCal(); renderStaffDash(); toast('Created '+n+' shift'+(n===1?'':'s')+' from roster','ok',3000); }
     else if(opts.loud){
-      toast(r.skippedWeek?'Tuần này đã tạo rồi':(r.msg||'Không có ca nào cần tạo'),'',3000);
+      toast(r.skippedWeek?'This week was already generated':(r.msg||'Nothing to create'),'',3000);
     }
   });
 }
@@ -2189,7 +2232,7 @@ function rosAutoGenerate(){
 
 // Manual button: regenerate the week the calendar is showing, past dates excluded.
 function rosGenerateManual(){
-  if(!ROSTER.length){ showMsg('ros-msg','err','Chưa có phân công nào để tạo'); return; }
+  if(!ROSTER.length){ showMsg('ros-msg','err','No roster set up yet'); return; }
   var wk=rosWeekStart(PAYROLL_SEL_DATE);
   cm('m-roster');
   rosGenerate(wk,{force:true,loud:true});
@@ -2801,7 +2844,7 @@ function renderPayrollDayDetail(){
       (!PAYROLL_SELECT_MODE?
         '<div style="padding:0 16px 12px;display:flex;gap:8px;align-items:center">'+
           '<span class="badge" style="background:'+(rec.status==='Approved'?'var(--green-bg)':rec.status==='Modified'?'var(--blue-bg)':'var(--amber-bg)')+';color:'+(rec.status==='Approved'?'var(--green)':rec.status==='Modified'?'var(--blue)':'var(--amber)')+'">'+( rec.status||'Pending')+'</span>'+
-          (rec.note==='Rostered'?'<span class="badge" style="background:var(--purple-bg);color:var(--purple)">📋 Phân công</span>':'')+
+          (rec.note==='Rostered'?'<span class="badge" style="background:var(--purple-bg);color:var(--purple)">📋 Rostered</span>':'')+
           (rec.note&&rec.note!=='Rostered'?'<span style="font-size:10px;color:var(--text3);font-style:italic;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">"'+rec.note+'"</span>':'')+
           '<div style="flex:1"></div>'+
           '<button onclick="openEditAttendance(\''+rec.id+'\')" style="padding:5px 12px;border-radius:9px;border:1px solid var(--border);background:#f9fafb;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit">Edit</button>'+
