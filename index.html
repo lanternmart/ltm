@@ -1489,7 +1489,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.4.0';
+var APP_VER='1.4.1';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -1994,6 +1994,10 @@ function rosAddDays(ds,n){
   return localDateStr(new Date(d.getFullYear(),d.getMonth(),d.getDate()+n));
 }
 
+// The server checks the role of whoever is acting, so every roster write
+// must say who that is — params.username on saveShiftTemplate is the employee
+// being rostered, not the admin doing it.
+function rosActing(){ return REAL_ADMIN?REAL_ADMIN.username:(U?U.username:''); }
 function rosCanManage(){
   return (REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='admin');
 }
@@ -2116,7 +2120,7 @@ function rosSave(){
   if(!un){ showMsg('ros-msg','err','Chọn nhân viên trước'); return; }
   var days=rosCollect();
   ov('Đang lưu...');
-  api('saveShiftTemplate',{username:un,days:JSON.stringify(days)}).then(function(r){
+  api('saveShiftTemplate',{username:un,days:JSON.stringify(days),actingUser:rosActing()}).then(function(r){
     hov();
     if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Lưu thất bại — đã cài Code-gs-roster.gs chưa?')); return; }
     ROSTER=ROSTER.filter(function(t){return t.username!==un;})
@@ -2132,7 +2136,7 @@ function rosClearAll(){
   if(!un) return;
   if(!confirm('Xoá toàn bộ phân công của nhân viên này?')) return;
   ov('Đang xoá...');
-  api('saveShiftTemplate',{username:un,days:'[]'}).then(function(r){
+  api('saveShiftTemplate',{username:un,days:'[]',actingUser:rosActing()}).then(function(r){
     hov();
     if(!r||!r.ok){ showMsg('ros-msg','err','❌ '+((r&&r.msg)||'Xoá thất bại')); return; }
     ROSTER=ROSTER.filter(function(t){return t.username!==un;});
@@ -2157,7 +2161,7 @@ function rosGenerate(weekStart,opts){
   opts=opts||{};
   if(!opts.force&&ROSTER_GEN_TRIED[weekStart]) return;
   ROSTER_GEN_TRIED[weekStart]=true;
-  var p={weekStart:weekStart};
+  var p={weekStart:weekStart,actingUser:rosActing()};
   if(opts.force) p.force='1';
   if(opts.loud) writeStart();
   api('generateRoster',p).then(function(r){
