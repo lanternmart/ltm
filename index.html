@@ -1160,6 +1160,10 @@ function revAdoptBundle(d,fromCache){
   }
   if(Array.isArray(d.expenses)) REV_ALL_EXP=d.expenses;
   if(Array.isArray(d.vege))     REV_ALL_VEGE=d.vege;
+  // Rows from a pre-1.5.1 Code.gs have no weekFrom, so the week filter would
+  // hide every one of them and deletes would fail against that same backend.
+  var rows=REV_ALL_EXP.concat(REV_ALL_VEGE);
+  REV_BACKEND_STALE = rows.length>0 && !rows.some(function(x){return x.weekFrom;});
   if(d.balances) d.balances.forEach(function(b){ REV_CACHE.bal[b.weekEnd]=b.balance; });
 }
 
@@ -1572,7 +1576,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.5.2';
+var APP_VER='1.5.3';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -3466,6 +3470,7 @@ function revGetDay(ds){return REV_CACHE.days[ds]||null;}
 // Every week's expenses and vege rows live here; the per-week lists below are
 // filters over them, so changing week costs nothing.
 var REV_ALL_EXP=[], REV_ALL_VEGE=[];
+var REV_BACKEND_STALE=false;   // true when the deployed Code.gs predates 1.5.1
 var SUPPLIERS_CACHE=null;   // was an implicit global; declared now that bootstrap fills it early
 
 // Suppliers arrive with the bootstrap bundle. This was called in two places but
@@ -3477,12 +3482,31 @@ function loadSuppliers(){
     return SUPPLIERS_CACHE;
   });
 }
-function revGetExp(){
-  return REV_ALL_EXP.filter(function(x){return x.weekFrom===REV_WEEK_FROM&&x.weekTo===REV_WEEK_TO;});
+// A stale Code.gs is the one failure the Revenue tab cannot work around: its
+// delete action cannot find rows, so X silently does nothing. Say so in place
+// rather than letting it look like a bug in the page.
+function revShowBackendWarning(){
+  var host=g('rev-cashflow')||g('page-revenue');
+  if(!host) return;
+  var el=g('rev-backend-warn');
+  if(!REV_BACKEND_STALE){ if(el) el.remove(); return; }
+  if(!el){
+    el=document.createElement('div');
+    el.id='rev-backend-warn';
+    el.style.cssText='margin:10px 14px;padding:11px 13px;border-radius:10px;'+
+      'background:var(--red-bg);border:1px solid var(--red-b);color:var(--red);'+
+      'font-size:12px;font-weight:600;line-height:1.5';
+    el.textContent='Code.gs in Apps Script is out of date — deleting an expense will not work until it is redeployed.';
+    host.parentNode.insertBefore(el,host);
+  }
 }
-function revGetVege(){
-  return REV_ALL_VEGE.filter(function(x){return x.weekFrom===REV_WEEK_FROM&&x.weekTo===REV_WEEK_TO;});
+
+function revInWeek(x){
+  if(!x.weekFrom) return true;   // pre-1.5.1 row: no week tag, so show it
+  return x.weekFrom===REV_WEEK_FROM&&x.weekTo===REV_WEEK_TO;
 }
+function revGetExp(){ return REV_ALL_EXP.filter(revInWeek); }
+function revGetVege(){ return REV_ALL_VEGE.filter(revInWeek); }
 function revGetBalance(we){return REV_CACHE.bal[we]||0;}
 function revSetBalance(we,v){REV_CACHE.bal[we]=v;api('setCashFlowBalance',{weekEnd:we,balance:v});}
 // The bootstrap bundle already holds every week, so there is nothing to fetch
@@ -3504,6 +3528,7 @@ async function revLoadRange(){
 }
 function revRenderUI(){
   if(!REV_SEL_FROM||!REV_SEL_TO)return;
+  revShowBackendWarning();
   var dates=revDateList(),totCard=0,totCashLS=0,totCashAct=0,DAY=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   // Daily wages from payroll (single source of truth — matches payroll report exactly)
   var w=revCalcWagesDetailed(dates);
@@ -3683,14 +3708,18 @@ function revSaveVege(){
   });
 }
 function revDelVege(id){
-  var row=null;
-  REV_ALL_VEGE.forEach(function(v){ if(String(v.id)===String(id)) row=v; });
+  var row=null,at=-1;
+  REV_ALL_VEGE.forEach(function(v,i){ if(String(v.id)===String(id)){ row=v; at=i; } });
   REV_ALL_VEGE=REV_ALL_VEGE.filter(function(v){return String(v.id)!==String(id);});
   revRenderUI();
   // X pressed before the sheet answered: mark it, and the add's callback
   // deletes it as soon as the real id arrives.
   if(row&&row._saving){ row._killed=true; return; }
-  apiWrite('deleteVegePettyCash',{id:String(id)});
+  // If the sheet refuses, put the row back. Letting it vanish here and
+  // reappear on the next load looks like the app lost the edit.
+  apiWrite('deleteVegePettyCash',{id:String(id)},function(){
+    if(row){ REV_ALL_VEGE.splice(at<0?REV_ALL_VEGE.length:at,0,row); revRenderUI(); }
+  });
 }
 function revRenderVege(list,total){var el=g('rev-vege-list');if(!el)return;el.innerHTML=list.map(function(v){var d=v.date.length>7?safeNewDate(v.date).toLocaleDateString('en-AU',{day:'numeric',month:'short'}):v.date;return '<div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span style="font-size:12px">'+d+' · '+v.supplier+'</span><div style="display:flex;align-items:center;gap:8px"><span style="font-size:13px;font-weight:600">'+revFmt(v.amount)+'</span><button onclick="revDelVege('+v.id+')" style="padding:2px 8px;border-radius:6px;border:0.5px solid var(--border);background:#f9fafb;font-size:11px;cursor:pointer">\u2715</button></div></div>';}).join('')||'<div style="padding:12px 14px;font-size:12px;color:var(--text2)">No purchases yet</div>';g('rev-vege-total').textContent=revFmt(total);g('rev-vege-topup').textContent=revFmt(total)+' top-up';}
 
@@ -3713,12 +3742,14 @@ function revAddExpense(){
   });
 }
 function revDeleteExp(id){
-  var row=null;
-  REV_ALL_EXP.forEach(function(x){ if(String(x.id)===String(id)) row=x; });
+  var row=null,at=-1;
+  REV_ALL_EXP.forEach(function(x,i){ if(String(x.id)===String(id)){ row=x; at=i; } });
   REV_ALL_EXP=REV_ALL_EXP.filter(function(x){return String(x.id)!==String(id);});
   revRenderUI();
   if(row&&row._saving){ row._killed=true; return; }
-  apiWrite('deleteCashExpense',{id:String(id)});
+  apiWrite('deleteCashExpense',{id:String(id)},function(){
+    if(row){ REV_ALL_EXP.splice(at<0?REV_ALL_EXP.length:at,0,row); revRenderUI(); }
+  });
 }
 function revRenderExpenses(exp,total){var el=g('rev-expenses');if(!el)return;el.innerHTML=exp.map(function(e){return '<div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span style="font-size:13px">'+e.name+'</span><div style="display:flex;align-items:center;gap:8px"><span style="font-size:13px;font-weight:600;color:var(--red)">-'+revFmt(e.amount)+'</span><button onclick="revDeleteExp('+e.id+')" style="padding:2px 8px;border-radius:6px;border:0.5px solid var(--border);background:#f9fafb;font-size:11px;cursor:pointer">\u2715</button></div></div>';}).join('')||'<div style="padding:12px 14px;font-size:12px;color:var(--text2)">No cash expenses</div>';g('rev-exp-total').textContent='-'+revFmt(total);}
 
