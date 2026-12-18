@@ -1111,28 +1111,42 @@ function loadAll(opts){
 
 // Fold one bootstrap payload into every in-memory cache.
 function adoptBootstrap(d){
-  if(d.attendance) ATTENDANCE=d.attendance.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
-  if(d.users)      ALL_USERS_CACHE=d.users;
-  if(d.categories&&d.categories.length) CATEGORIES=d.categories;
-  if(d.suppliers)  SUPPLIERS_CACHE=d.suppliers;
-  if(d.roster){ ROSTER=d.roster; ROSTER_LOADED=true; }
+  // An empty section means that part failed to load, not that the data is gone.
+  // Adopting [] over a good cache is what emptied Payroll in 1.5.0 — and because
+  // the empty list was written straight back to localStorage, it stayed empty.
+  // Only replace a list when the server actually sent rows.
+  function keep(list){ return Array.isArray(list) && list.length; }
+
+  if(keep(d.attendance)) ATTENDANCE=d.attendance.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
+  if(keep(d.users))      ALL_USERS_CACHE=d.users;
+  if(keep(d.categories)) CATEGORIES=d.categories;
+  if(keep(d.suppliers))  SUPPLIERS_CACHE=d.suppliers;
+  if(keep(d.roster)){ ROSTER=d.roster; ROSTER_LOADED=true; }
   revAdoptBundle(d,false);
 
+  // A section that came back empty is left out of the write, so a good cached
+  // copy survives a partial failure instead of being overwritten by nothing.
   try{
-    localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
-    localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
-    localStorage.setItem('wr_cat',JSON.stringify(CATEGORIES));
-    localStorage.setItem('wr_rev',JSON.stringify({
-      revenue:d.revenue||[], expenses:d.expenses||[], vege:d.vege||[], balances:d.balances||[]
-    }));
+    if(keep(ATTENDANCE))      localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
+    if(keep(ALL_USERS_CACHE)) localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
+    if(keep(CATEGORIES))      localStorage.setItem('wr_cat',JSON.stringify(CATEGORIES));
+    if(keep(d.revenue)||keep(d.expenses)||keep(d.vege)||keep(d.balances)){
+      localStorage.setItem('wr_rev',JSON.stringify({
+        revenue:d.revenue||[], expenses:d.expenses||[], vege:d.vege||[], balances:d.balances||[]
+      }));
+    }
   }catch(e){}
+
+  // If attendance is still empty after a bootstrap, the backend is out of date
+  // or a sheet is unreadable — say so rather than showing a blank Payroll.
+  if(!keep(ATTENDANCE)) toast('No shifts loaded — check Code.gs is up to date in Apps Script','err',5000);
 }
 
 // Revenue, expenses, vege and balances for ALL weeks live in memory; the
 // per-week views are plain filters over these.
 function revAdoptBundle(d,fromCache){
   if(!d) return;
-  if(d.revenue){
+  if(Array.isArray(d.revenue)&&d.revenue.length){
     var days={};
     d.revenue.forEach(function(x){
       days[x.date]={card:parseFloat(x.card)||0,cashLS:parseFloat(x.cashLS)||0,cashActual:parseFloat(x.cashActual)||0};
@@ -1140,8 +1154,8 @@ function revAdoptBundle(d,fromCache){
     // A day edited since the fetch began must not be clobbered by stale rows.
     if(fromCache||Date.now()-REV_LAST_SAVE>=REV_COOLDOWN) REV_CACHE.days=days;
   }
-  if(d.expenses) REV_ALL_EXP=d.expenses;
-  if(d.vege)     REV_ALL_VEGE=d.vege;
+  if(Array.isArray(d.expenses)) REV_ALL_EXP=d.expenses;
+  if(Array.isArray(d.vege))     REV_ALL_VEGE=d.vege;
   if(d.balances) d.balances.forEach(function(b){ REV_CACHE.bal[b.weekEnd]=b.balance; });
 }
 
@@ -1528,7 +1542,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.5.0';
+var APP_VER='1.5.1';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
