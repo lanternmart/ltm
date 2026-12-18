@@ -1098,7 +1098,11 @@ function loadAll(opts){
 
   return api('getBootstrap').then(function(r){
     if(r&&r.ok&&r.data){ adoptBootstrap(r.data); LAST_BOOTSTRAP=Date.now(); }
-    else if(!opts.silent){ return loadAllLegacy(hasCache); }   // backend not updated yet
+    else return loadAllLegacy(hasCache,opts);                  // backend predates getBootstrap
+    // getBootstrap answered but the shift list came back empty. On a backend
+    // whose part() predates 1.5.1 that is exactly what a bare-array getter
+    // looks like, so fetch those three directly rather than leave Payroll blank.
+    if(!ATTENDANCE.length) return topUpCoreData(hasCache,opts);
     stopTrickle();
     quickRender();
     if(typeof renderRosterSummary==='function') renderRosterSummary();
@@ -1159,8 +1163,34 @@ function revAdoptBundle(d,fromCache){
   if(d.balances) d.balances.forEach(function(b){ REV_CACHE.bal[b.weekEnd]=b.balance; });
 }
 
+// Attendance, users and categories from their own actions. Used when
+// getBootstrap answers but hands those three back empty.
+function topUpCoreData(hasCache,opts){
+  opts=opts||{};
+  return Promise.all([
+    api('getAttendance',{username:((REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='mod'))?'':U.username}),
+    api('getUsers'),
+    api('getCategories')
+  ]).then(function(res){
+    var a=res[0],u=res[1],c=res[2];
+    if(a&&a.ok&&a.data&&a.data.length) ATTENDANCE=a.data.map(function(x){return Object.assign({},x,{date:safeDate(x.date)});});
+    if(u&&u.ok&&u.data&&u.data.length) ALL_USERS_CACHE=u.data;
+    if(c&&c.ok&&c.data&&c.data.length) CATEGORIES=c.data;
+    try{
+      if(ATTENDANCE.length)      localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
+      if(ALL_USERS_CACHE.length) localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
+      if(CATEGORIES.length)      localStorage.setItem('wr_cat',JSON.stringify(CATEGORIES));
+    }catch(e){}
+    stopTrickle(); quickRender();
+    if(typeof renderRosterSummary==='function') renderRosterSummary();
+    if(!hasCache&&!opts.silent){ setLoadPct(100); setTimeout(hov,120); }
+    if(!ATTENDANCE.length&&!opts.silent) toast('No shifts found in the Attendance sheet','err',5000);
+  });
+}
+
 // Only used if the deployed Code.gs predates getBootstrap.
-function loadAllLegacy(hasCache){
+function loadAllLegacy(hasCache,opts){
+  opts=opts||{};
   return Promise.all([
     api('getAttendance',{username:((REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='mod'))?'':U.username}),
     api('getUsers')
@@ -1173,8 +1203,8 @@ function loadAllLegacy(hasCache){
       localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
     }catch(e){}
     stopTrickle(); quickRender();
-    if(!hasCache){ setLoadPct(100); setTimeout(hov,120); }
-    toast('Update Code.gs in Apps Script for the fast single-request load','',5000);
+    if(!hasCache&&!opts.silent){ setLoadPct(100); setTimeout(hov,120); }
+    if(!opts.silent) toast('Update Code.gs in Apps Script for the fast single-request load','',5000);
   });
 }
 
@@ -1542,7 +1572,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.5.1';
+var APP_VER='1.5.2';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
