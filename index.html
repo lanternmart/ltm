@@ -343,7 +343,7 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
         <button class="snav-btn" id="bn-revenue" onclick="gp('revenue','Revenue')" style="display:none"><span class="snav-icon">💰</span><span>Revenue</span></button>
         <button class="snav-btn" id="bn-admin" onclick="gp('admin','Admin')" style="display:none"><span class="snav-icon">⚙️</span><span>Admin</span></button>
         <button class="snav-btn" id="bn-chpw" onclick="openChangePassword()" style="margin-top:auto"><span class="snav-icon">🔑</span><span>Passcode</span></button>
-        <div id="app-version" style="padding:10px 14px;font-size:10px;color:var(--text3);font-weight:600;letter-spacing:.04em;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span></span><button onclick="forceReloadAll()" style="padding:4px 8px;border-radius:6px;border:0.5px solid var(--border);background:#f9fafb;font-size:10px;cursor:pointer;font-family:inherit">🔄 Reload</button></div>
+        <div id="app-version" style="padding:10px 14px;font-size:10px;color:var(--text3);font-weight:600;letter-spacing:.04em;border-top:1px solid var(--border)"></div>
       </div>
     </div>
     <button id="sidebar-toggle" onclick="toggleSidebar()" title="Toggle menu">‹</button>
@@ -725,15 +725,6 @@ var RC={admin:'r-admin',mod:'r-mod',staff:'r-staff',viewer:'r-viewer'};
 var CATEGORIES=[];
 var CAT_ICO={'Dry Goods':'🌾','Frozen':'❄️','Beverage':'🥤','Meat':'🥩','Other':'📝'};
 var CAT_CLS={'Dry Goods':'ico-dry','Frozen':'ico-frz','Beverage':'ico-bev','Meat':'ico-meat'};
-function catIcon(name){
-  var c=CATEGORIES.find(function(x){return x.name===name;});
-  if(c&&c.icon) return c.icon;
-  return CAT_ICO[name]||'📦';
-}
-function catCls(name){ return CAT_CLS[name]||''; }
-function catNames(){ return CATEGORIES.map(function(c){return c.name;}); }
-// Categories only drive the supplier form now — nothing else to fill.
-function fillCategoryUI(){}
 function loadCategories(cb){
   api('getCategories').then(function(r){
     CATEGORIES=(r.ok&&r.data&&r.data.length)?r.data:[{name:'Dry Goods',icon:'🌾'},{name:'Frozen',icon:'❄️'},{name:'Beverage',icon:'🥤'},{name:'Meat',icon:'🥩'}];
@@ -1080,47 +1071,99 @@ function startApp(){
   loadAll();
   warmBackend();
 }
-function loadAll(){
-  // ── Restore cached data ──
+// Everything the app needs, in ONE request. Each /exec call costs two HTTP
+// round trips and Apps Script runs one execution at a time per user, so the
+// number of calls — not their size — is what launch time is made of. After
+// this, changing revenue week or opening Admin touches no network at all.
+var LAST_BOOTSTRAP=0;
+var BOOTSTRAP_TTL=120000;   // re-pull if the tab was away longer than 2 minutes
+
+function loadAll(opts){
+  opts=opts||{};
   var hasCache=false;
   try{
     var ca=localStorage.getItem('wr_att'); if(ca){ ATTENDANCE=JSON.parse(ca).map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}); hasCache=ATTENDANCE.length>0; }
-    var cc=localStorage.getItem('wr_cat'); if(cc){ CATEGORIES=JSON.parse(cc); fillCategoryUI(); }
+    var cc=localStorage.getItem('wr_cat'); if(cc) CATEGORIES=JSON.parse(cc);
     var cu=localStorage.getItem('wr_usr'); if(cu) ALL_USERS_CACHE=JSON.parse(cu);
+    var cr=localStorage.getItem('wr_rev'); if(cr) revAdoptBundle(JSON.parse(cr),true);
   }catch(e){}
 
-  if(hasCache){
-    // Return visit: show the app INSTANTLY with cached data, refresh silently in the background (no overlay)
-    quickRender();
-    hov();
+  if(hasCache||opts.silent){
+    // Return visit: paint from cache instantly, refresh underneath.
+    if(!opts.silent){ quickRender(); hov(); }
   } else {
-    // First ever load: show overlay with a smooth trickle so the bar never looks stuck
     ovStart('Loading...');
     startTrickle(8,90);
   }
 
-  // ── Only what payroll + revenue need: attendance + users ──
-  var p1=api('getAttendance',{username:((REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='mod'))?'':U.username});
-  var p2=api('getUsers');
+  return api('getBootstrap').then(function(r){
+    if(r&&r.ok&&r.data){ adoptBootstrap(r.data); LAST_BOOTSTRAP=Date.now(); }
+    else if(!opts.silent){ return loadAllLegacy(hasCache); }   // backend not updated yet
+    stopTrickle();
+    quickRender();
+    if(typeof renderRosterSummary==='function') renderRosterSummary();
+    if(!hasCache&&!opts.silent){ setLoadPct(100); setTimeout(hov,120); }
+  }).catch(function(err){
+    console.error('loadAll',err);
+    stopTrickle(); setLoadPct(100); if(!opts.silent) hov();
+  });
+}
 
-  Promise.all([p1,p2]).then(function(results){
-    var r1=results[0], r2=results[1];
-    ATTENDANCE=(r1&&r1.ok&&r1.data)?r1.data.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}):(Array.isArray(r1)?r1.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}):ATTENDANCE);
+// Fold one bootstrap payload into every in-memory cache.
+function adoptBootstrap(d){
+  if(d.attendance) ATTENDANCE=d.attendance.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
+  if(d.users)      ALL_USERS_CACHE=d.users;
+  if(d.categories&&d.categories.length) CATEGORIES=d.categories;
+  if(d.suppliers)  SUPPLIERS_CACHE=d.suppliers;
+  if(d.roster){ ROSTER=d.roster; ROSTER_LOADED=true; }
+  revAdoptBundle(d,false);
+
+  try{
+    localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
+    localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
+    localStorage.setItem('wr_cat',JSON.stringify(CATEGORIES));
+    localStorage.setItem('wr_rev',JSON.stringify({
+      revenue:d.revenue||[], expenses:d.expenses||[], vege:d.vege||[], balances:d.balances||[]
+    }));
+  }catch(e){}
+}
+
+// Revenue, expenses, vege and balances for ALL weeks live in memory; the
+// per-week views are plain filters over these.
+function revAdoptBundle(d,fromCache){
+  if(!d) return;
+  if(d.revenue){
+    var days={};
+    d.revenue.forEach(function(x){
+      days[x.date]={card:parseFloat(x.card)||0,cashLS:parseFloat(x.cashLS)||0,cashActual:parseFloat(x.cashActual)||0};
+    });
+    // A day edited since the fetch began must not be clobbered by stale rows.
+    if(fromCache||Date.now()-REV_LAST_SAVE>=REV_COOLDOWN) REV_CACHE.days=days;
+  }
+  if(d.expenses) REV_ALL_EXP=d.expenses;
+  if(d.vege)     REV_ALL_VEGE=d.vege;
+  if(d.balances) d.balances.forEach(function(b){ REV_CACHE.bal[b.weekEnd]=b.balance; });
+}
+
+// Only used if the deployed Code.gs predates getBootstrap.
+function loadAllLegacy(hasCache){
+  return Promise.all([
+    api('getAttendance',{username:((REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='mod'))?'':U.username}),
+    api('getUsers')
+  ]).then(function(res){
+    var r1=res[0],r2=res[1];
+    if(r1&&r1.ok&&r1.data) ATTENDANCE=r1.data.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
     if(r2&&r2.ok&&r2.data) ALL_USERS_CACHE=r2.data;
-
     try{
       localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
       localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
     }catch(e){}
-
-    stopTrickle();
-    quickRender();
+    stopTrickle(); quickRender();
     if(!hasCache){ setLoadPct(100); setTimeout(hov,120); }
-  }).catch(function(err){
-    console.error('loadAll error',err);
-    stopTrickle(); setLoadPct(100); hov();
+    toast('Update Code.gs in Apps Script for the fast single-request load','',5000);
   });
 }
+
 // Render everything based on role — used by loadAll + cache restore
 function quickRender(){
   var isRealAdmin=REAL_ADMIN&&REAL_ADMIN.role==='admin';
@@ -1178,10 +1221,6 @@ function initPayrollPage(){
 // ════ DASHBOARD ════
 // Metric cards removed with Inventory/Orders/Picking. The dashboard now shows
 // only the attendance-pending list, which renderStaffDash/renderPayroll fill.
-function renderDash(){}
-
-// ════ ADMIN ════
-var ADM_COLLAPSED={users:false,cats:false,sups:false};
 function toggleAdmSection(which){
   ADM_COLLAPSED[which]=!ADM_COLLAPSED[which];
   var sec=g('adm-sec-'+which), arr=g('adm-arrow-'+which);
@@ -1262,7 +1301,7 @@ function deleteCategoryConfirm(){
 function renderAdmin(){
   renderSuppliers();
   // Categories are only needed on the Admin tab — fetch them lazily, once.
-  if(!CATEGORIES.length) loadCategories(function(){ renderCatList(); });
+  if(!CATEGORIES.length) loadCategories(function(){ renderCatList(); });   // only if the bundle had none
 
   // Use cached users (avoid slow API call on every admin tab open)
   var renderUserList=function(data){
@@ -1489,7 +1528,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.4.2';
+var APP_VER='1.5.0';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -3316,24 +3355,6 @@ function delSupplier(id,name){
   renderSuppliers();
   api('deleteSupplier',{id:id});
 }
-function populateSupplierSelect(selId,currentVal){
-  var sel=g(selId);if(!sel)return;
-  loadSuppliers().then(function(list){
-    var html='<option value="">-- Select supplier --</option>';
-    list.forEach(function(s){if(s.active!==false)html+='<option value="'+s.name+'"'+(s.name===currentVal?' selected':'')+'>'+s.name+'</option>';});
-    html+='<option value="__custom__">+ Custom...</option>';
-    sel.innerHTML=html;
-  });
-}
-
-// ════════════════════════════════════════════════════
-// REVENUE MODULE — Revenue(Lightspeed) + Cash entry
-// card = revenue - cash (auto-calculated)
-// ════════════════════════════════════════════════════
-var REV_CAL_MONTH=new Date().getMonth(),REV_CAL_YEAR=new Date().getFullYear();
-var REV_SEL_FROM=null,REV_SEL_TO=null,REV_PICKING=0;
-// Week boundaries (Mon-Sun) — expenses/vege/balance always reference the full week
-var REV_WEEK_FROM=null,REV_WEEK_TO=null;
 function revComputeWeek(){
   if(!REV_SEL_FROM){REV_WEEK_FROM=null;REV_WEEK_TO=null;return;}
   var d=new Date(REV_SEL_FROM+'T00:00:00'),dow=(d.getDay()+6)%7;
@@ -3350,20 +3371,6 @@ var REV_COOLDOWN=8000; // don't re-fetch within 8s of a save
 
 
 // Compute date range for last N weeks from today (YYYY-MM-DD strings)
-function recentWeeksRange(n){
-  var t=new Date(),dow=(t.getDay()+6)%7;
-  var mon=new Date(t);mon.setDate(mon.getDate()-dow-(n-1)*7);
-  var sun=new Date(t);sun.setDate(sun.getDate()+(6-dow));
-  return {from:localDateStr(mon),to:localDateStr(sun)};
-}
-
-// ── Suppliers cache ──
-var SUPPLIERS_CACHE=null;
-async function loadSuppliers(forceRefresh){
-  if(SUPPLIERS_CACHE&&!forceRefresh)return SUPPLIERS_CACHE;
-  try{var r=await api('getSuppliers');if(r&&r.ok)SUPPLIERS_CACHE=r.data||[];else SUPPLIERS_CACHE=[];}catch(e){SUPPLIERS_CACHE=[];}
-  return SUPPLIERS_CACHE;
-}
 function populateSupplierDropdown(selId,defaultVal){
   var sel=g(selId);if(!sel)return;
   loadSuppliers().then(function(list){
@@ -3412,42 +3419,33 @@ function revFmtShort(ds){return safeNewDate(ds).toLocaleDateString('en-AU',{day:
 // Revenue data — synced to Google Sheets, cached locally for speed
 var REV_CACHE={days:{},exp:null,vege:null,bal:{}};
 function revGetDay(ds){return REV_CACHE.days[ds]||null;}
-function revSetDay(ds,card,cashLS,cashActual){REV_CACHE.days[ds]={card:card||0,cashLS:cashLS||0,cashActual:cashActual||0};revQueueDay(ds,card||0,cashLS||0,cashActual||0);}
-function revGetExp(){return REV_CACHE.exp||[];}
-function revSetExp(a){REV_CACHE.exp=a;}
-function revGetVege(){return REV_CACHE.vege||[];}
-function revSetVege(a){REV_CACHE.vege=a;}
+// Every week's expenses and vege rows live here; the per-week lists below are
+// filters over them, so changing week costs nothing.
+var REV_ALL_EXP=[], REV_ALL_VEGE=[];
+var SUPPLIERS_CACHE=null;   // was an implicit global; declared now that bootstrap fills it early
+
+// Suppliers arrive with the bootstrap bundle. This was called in two places but
+// never defined, which left the Admin > Suppliers list throwing on render.
+function loadSuppliers(){
+  if(SUPPLIERS_CACHE) return Promise.resolve(SUPPLIERS_CACHE);
+  return api('getSuppliers').then(function(r){
+    SUPPLIERS_CACHE=(r&&r.ok&&r.data)?r.data:[];
+    return SUPPLIERS_CACHE;
+  });
+}
+function revGetExp(){
+  return REV_ALL_EXP.filter(function(x){return x.weekFrom===REV_WEEK_FROM&&x.weekTo===REV_WEEK_TO;});
+}
+function revGetVege(){
+  return REV_ALL_VEGE.filter(function(x){return x.weekFrom===REV_WEEK_FROM&&x.weekTo===REV_WEEK_TO;});
+}
 function revGetBalance(we){return REV_CACHE.bal[we]||0;}
 function revSetBalance(we,v){REV_CACHE.bal[we]=v;api('setCashFlowBalance',{weekEnd:we,balance:v});}
-async function revFetchRange(){
-  if(!REV_SEL_FROM||!REV_SEL_TO)return;
-  // Skip fetch if we just saved — cache already has latest data
-  if(Date.now()-REV_LAST_SAVE<REV_COOLDOWN){return;}
-  REV_LAST_FETCH=Date.now();
-  var prevMon=new Date(REV_SEL_FROM+'T00:00:00');prevMon.setDate(prevMon.getDate()-7);
-  var prevSun=new Date(REV_SEL_TO+'T00:00:00');prevSun.setDate(prevSun.getDate()-7);
-  try{
-    var results=await Promise.all([
-      api('getRevenueData',{dateFrom:REV_WEEK_FROM,dateTo:REV_WEEK_TO}),
-      api('getCashExpenses',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO}),
-      api('getVegePettyCash',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO}),
-      api('getCashFlowBalance',{weekEnd:revPrevWeekEnd()}),
-      api('getRevenueData',{dateFrom:localDateStr(prevMon),dateTo:localDateStr(prevSun)})
-    ]);
-    // Only overwrite cache if API returned real data (preserve local edits on failure)
-    if(results[0]&&results[0].ok&&results[0].data){
-      var newDays={};
-      // Keep prev-week data already in cache
-      Object.keys(REV_CACHE.days).forEach(function(k){if(k<REV_SEL_FROM)newDays[k]=REV_CACHE.days[k];});
-      results[0].data.forEach(function(d){newDays[d.date]={card:parseFloat(d.card)||0,cashLS:parseFloat(d.cashLS)||parseFloat(d.rev)||0,cashActual:parseFloat(d.cashActual)||parseFloat(d.cash)||0};});
-      if(results[4]&&results[4].data) results[4].data.forEach(function(d){newDays[d.date]={card:parseFloat(d.card)||0,cashLS:parseFloat(d.cashLS)||parseFloat(d.rev)||0,cashActual:parseFloat(d.cashActual)||parseFloat(d.cash)||0};});
-      REV_CACHE.days=newDays;
-    }
-    if(results[1]&&results[1].ok) REV_CACHE.exp=results[1].data||[];
-    if(results[2]&&results[2].ok) REV_CACHE.vege=results[2].data||[];
-    if(results[3]&&results[3].ok) REV_CACHE.bal[revPrevWeekEnd()]=results[3].balance||0;
-  }catch(e){console.error('revFetchRange',e);}
-}
+// The bootstrap bundle already holds every week, so there is nothing to fetch
+// when the user moves between weeks. Kept as a no-op because several callers
+// still await it.
+async function revFetchRange(){ return; }
+
 function revDateList(){
   if(!REV_WEEK_FROM||!REV_WEEK_TO)return[];
   var l=[],c=new Date(REV_WEEK_FROM+'T00:00:00'),e=new Date(REV_WEEK_TO+'T00:00:00');
@@ -3619,13 +3617,65 @@ function revCalcWagesDetailed(dates){
 
 // ── Vege Petty Cash ──
 function revToggleVegeForm(){var f=g('rev-vege-form');if(!f)return;f.style.display=f.style.display==='none'?'block':'none';if(f.style.display==='block'){if(g('rv-date'))g('rv-date').value=localDateStr(new Date());populateSupplierDropdown('rv-sup','');}}
-function revSaveVege(){var date=g('rv-date').value,sup=g('rv-sup').value||'',amt=parseFloat(g('rv-amt').value)||0;if(!date||!amt){alert('Enter date and amount');return;}var tmpId='veg_'+Date.now();REV_CACHE.vege.push({id:tmpId,date:date,supplier:sup,amount:amt});g('rv-amt').value='';g('rev-vege-form').style.display='none';revRenderUI();api('addVegePettyCash',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,date:date,supplier:sup,amount:amt});}
-function revDelVege(id){REV_CACHE.vege=REV_CACHE.vege.filter(function(v){return String(v.id)!==String(id);});revRenderUI();api('deleteVegePettyCash',{id:String(id)});}
+function revSaveVege(){
+  var date=g('rv-date').value,sup=g('rv-sup').value||'',amt=parseFloat(g('rv-amt').value)||0;
+  if(!date||!amt){alert('Enter date and amount');return;}
+  // Show the row at once under a temporary id, then adopt the id the sheet
+  // gives it. Without that swap the X button would later send 'veg_1766…',
+  // an id the sheet has never seen: the row vanishes here and survives there.
+  var tmpId='veg_'+Date.now();
+  var row={id:tmpId,weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,date:date,supplier:sup,amount:amt,_saving:true};
+  REV_ALL_VEGE.push(row);
+  g('rv-amt').value='';g('rev-vege-form').style.display='none';
+  revRenderUI();
+  apiWrite('addVegePettyCash',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,date:date,supplier:sup,amount:amt},function(){
+    REV_ALL_VEGE=REV_ALL_VEGE.filter(function(v){return v!==row;});
+    revRenderUI();
+  }).then(function(r){
+    if(!r||!r.ok||!r.id) return;
+    row.id=r.id; row._saving=false;
+    if(row._killed){ apiWrite('deleteVegePettyCash',{id:String(r.id)}); return; }
+    revRenderUI();
+  });
+}
+function revDelVege(id){
+  var row=null;
+  REV_ALL_VEGE.forEach(function(v){ if(String(v.id)===String(id)) row=v; });
+  REV_ALL_VEGE=REV_ALL_VEGE.filter(function(v){return String(v.id)!==String(id);});
+  revRenderUI();
+  // X pressed before the sheet answered: mark it, and the add's callback
+  // deletes it as soon as the real id arrives.
+  if(row&&row._saving){ row._killed=true; return; }
+  apiWrite('deleteVegePettyCash',{id:String(id)});
+}
 function revRenderVege(list,total){var el=g('rev-vege-list');if(!el)return;el.innerHTML=list.map(function(v){var d=v.date.length>7?safeNewDate(v.date).toLocaleDateString('en-AU',{day:'numeric',month:'short'}):v.date;return '<div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span style="font-size:12px">'+d+' · '+v.supplier+'</span><div style="display:flex;align-items:center;gap:8px"><span style="font-size:13px;font-weight:600">'+revFmt(v.amount)+'</span><button onclick="revDelVege('+v.id+')" style="padding:2px 8px;border-radius:6px;border:0.5px solid var(--border);background:#f9fafb;font-size:11px;cursor:pointer">\u2715</button></div></div>';}).join('')||'<div style="padding:12px 14px;font-size:12px;color:var(--text2)">No purchases yet</div>';g('rev-vege-total').textContent=revFmt(total);g('rev-vege-topup').textContent=revFmt(total)+' top-up';}
 
 // ── Cash Expenses ──
-function revAddExpense(){var n=prompt('Expense name:');if(!n)return;var a=prompt('Amount ($):');if(!a)return;REV_CACHE.exp.push({id:'exp_'+Date.now(),name:n,amount:parseFloat(a)||0});revRenderUI();api('addCashExpense',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,name:n,amount:parseFloat(a)||0});}
-function revDeleteExp(id){REV_CACHE.exp=REV_CACHE.exp.filter(function(e){return String(e.id)!==String(id);});revRenderUI();api('deleteCashExpense',{id:String(id)});}
+function revAddExpense(){
+  var n=prompt('Expense name:');if(!n)return;
+  var a=prompt('Amount ($):');if(!a)return;
+  var tmpId='exp_'+Date.now();
+  var row={id:tmpId,weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,name:n,amount:parseFloat(a)||0,_saving:true};
+  REV_ALL_EXP.push(row);
+  revRenderUI();
+  apiWrite('addCashExpense',{weekFrom:REV_WEEK_FROM,weekTo:REV_WEEK_TO,name:n,amount:parseFloat(a)||0},function(){
+    REV_ALL_EXP=REV_ALL_EXP.filter(function(x){return x!==row;});
+    revRenderUI();
+  }).then(function(r){
+    if(!r||!r.ok||!r.id) return;
+    row.id=r.id; row._saving=false;
+    if(row._killed){ apiWrite('deleteCashExpense',{id:String(r.id)}); return; }
+    revRenderUI();
+  });
+}
+function revDeleteExp(id){
+  var row=null;
+  REV_ALL_EXP.forEach(function(x){ if(String(x.id)===String(id)) row=x; });
+  REV_ALL_EXP=REV_ALL_EXP.filter(function(x){return String(x.id)!==String(id);});
+  revRenderUI();
+  if(row&&row._saving){ row._killed=true; return; }
+  apiWrite('deleteCashExpense',{id:String(id)});
+}
 function revRenderExpenses(exp,total){var el=g('rev-expenses');if(!el)return;el.innerHTML=exp.map(function(e){return '<div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center"><span style="font-size:13px">'+e.name+'</span><div style="display:flex;align-items:center;gap:8px"><span style="font-size:13px;font-weight:600;color:var(--red)">-'+revFmt(e.amount)+'</span><button onclick="revDeleteExp('+e.id+')" style="padding:2px 8px;border-radius:6px;border:0.5px solid var(--border);background:#f9fafb;font-size:11px;cursor:pointer">\u2715</button></div></div>';}).join('')||'<div style="padding:12px 14px;font-size:12px;color:var(--text2)">No cash expenses</div>';g('rev-exp-total').textContent='-'+revFmt(total);}
 
 // ── Cashflow ──
@@ -3768,43 +3818,13 @@ function revExportPDF(){
 // ── Pull-to-refresh: re-fetch data and stay on current tab ──
 
 // ── Pull-to-refresh: re-fetch data and stay on current tab ──
-function forceReloadAll(){
-  ov('Reloading all data...');
-  try{localStorage.removeItem('wr_att');localStorage.removeItem('wr_cat');localStorage.removeItem('wr_usr');}catch(e){}
-  ALL_USERS_CACHE=[];SUPPLIERS_CACHE=null;REV_LAST_SAVE=0;REV_LAST_FETCH=0;
-  REV_CACHE={days:{},exp:null,vege:null,bal:{}};
-  Promise.all([
-    api('getAttendance',{username:''}),
-    api('getUsers'),
-    api('getRevenueData',{dateFrom:'2025-01-01',dateTo:'2030-12-31'})
-  ]).then(function(results){
-    var attData=results[0];
-    ATTENDANCE=(attData&&attData.ok&&attData.data)?attData.data.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}):
-      (Array.isArray(attData)?attData.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}): []);
-    if(results[1]&&results[1].ok&&results[1].data) ALL_USERS_CACHE=results[1].data;
-    // Revenue data — load ALL into cache
-    var revData=results[2];
-    if(revData&&revData.ok&&revData.data){
-      revData.data.forEach(function(d){REV_CACHE.days[d.date]={card:parseFloat(d.card)||0,cashLS:parseFloat(d.cashLS)||0,cashActual:parseFloat(d.cashActual)||0};});
-    }
-    try{localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));}catch(e){}
-    quickRender();hov();
-    var attDates=ATTENDANCE.map(function(a){return a.date;}).filter(Boolean).sort();
-    var revDates=Object.keys(REV_CACHE.days).sort();
-    var bankInfo=ALL_USERS_CACHE.map(function(u){return u.username+':$'+(u.bankAmount||0);}).join(', ');
-    alert('✅ Loaded:\n'+ATTENDANCE.length+' attendance\n'+ALL_USERS_CACHE.length+' users\n'+revDates.length+' revenue days\n\nAttendance: '+(attDates[0]||'none')+' → '+(attDates[attDates.length-1]||'none')+'\nRevenue: '+(revDates[0]||'none')+' → '+(revDates[revDates.length-1]||'none')+'\n\nBank: '+bankInfo);
-  }).catch(function(e){hov();alert('Error: '+e.message);});
-}
-
+// Pull-to-refresh pulls the whole bundle — same single request as launch.
 function ptrRefreshInPlace(){
   var activeEl=document.querySelector('.page.on');
   var activeId=activeEl?activeEl.id.replace('page-',''):'dash';
-  return api('getAttendance',{username:((REAL_ADMIN&&REAL_ADMIN.role==='admin')||(U&&U.role==='mod'))?'':U.username}).then(function(r1){
-    ATTENDANCE=(r1&&r1.ok&&r1.data)?r1.data.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});}):ATTENDANCE;
-    try{localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));}catch(e){}
-    // Re-render active tab
-    if(activeId==='payroll') renderPayroll();
-    else if(activeId==='revenue') revLoadRange();
+  return loadAll({silent:true}).then(function(){
+    if(activeId==='payroll'){ renderPayroll(); renderPayrollCal(); }
+    else if(activeId==='revenue') revRenderCal(), revRenderUI();
     else if(activeId==='checkin') renderStaffDash();
     else if(activeId==='admin') renderAdmin();
   }).catch(function(){});
@@ -4105,7 +4125,13 @@ window.addEventListener('load', function(){
   setTimeout(checkVersionForce, 3000);
 });
 setInterval(checkVersionForce, 60000);
-document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible') checkVersionForce(); else if(typeof revFlushPending==='function') revFlushPending(); });
+document.addEventListener('visibilitychange', function(){
+  if(document.visibilityState==='visible'){
+    checkVersionForce();
+    // Back in the foreground: quietly re-pull everything if it has gone stale.
+    if(U && Date.now()-LAST_BOOTSTRAP>BOOTSTRAP_TTL) loadAll({silent:true});
+  } else if(typeof revFlushPending==='function') revFlushPending();
+});
 window.addEventListener('focus', checkVersionForce);
 // Buffered revenue writes must not die with the page — flush on any exit path.
 window.addEventListener('pagehide', function(){ if(typeof revFlushWrites==='function') revFlushWrites(); });
