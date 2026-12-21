@@ -402,6 +402,7 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
       <div class="scard" id="roster-card" style="display:none">
         <div class="scard-hd" style="display:flex;align-items:center;gap:8px">
           <span class="scard-title" style="flex:1">📋 Fixed Roster</span>
+          <button onclick="rosApplyWeek()" id="btn-ros-apply" style="padding:6px 12px;border-radius:10px;border:1px solid var(--green-b);background:var(--green-bg);color:var(--green);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Apply tuần này</button>
           <button onclick="openRoster()" style="padding:6px 12px;border-radius:10px;border:none;background:var(--blue);color:#fff;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Set up</button>
         </div>
         <div id="roster-summary" style="padding:4px 14px 14px"></div>
@@ -676,12 +677,30 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
         <button onclick="rosSave()" style="flex:1;padding:12px;border-radius:12px;border:none;background:var(--blue);color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit">Save roster</button>
       </div>
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
-        <div style="font-size:12px;color:var(--text2);line-height:1.6;margin-bottom:10px">
-          Shifts are created as <b>Pending</b> — they don't count toward payroll until you approve them.
-          Each week is generated once, so a shift you delete won't come back.
-          Past dates are never filled in.
+        <div style="font-size:12px;color:var(--text2);line-height:1.6">
+          Lưu xong, bấm <b>Apply tuần này</b> ở màn hình Payroll để áp lịch vào tuần đang xem.
+          Ca tạo ra được <b>duyệt luôn</b>, không phải chờ. Ca bạn đã sửa tay sẽ được hỏi trước khi đè.
         </div>
-        <button onclick="rosGenerateManual()" style="width:100%;padding:11px;border-radius:12px;border:1px solid var(--border);background:#f9fafb;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Generate shifts for the week shown</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: Apply roster — pick which hand-edited shifts may be overwritten ═══ -->
+<div class="mo" id="m-ros-conflict">
+  <div class="msheet" style="max-height:85vh">
+    <div class="mhandle"></div>
+    <div class="mhd"><span class="mtitle">Ca đã sửa tay</span><button class="mclose" onclick="cm('m-ros-conflict')">✕</button></div>
+    <div class="mbody" style="padding-bottom:16px">
+      <div style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:6px">
+        Có <b id="ros-conflict-count">0</b> ca trong tuần này đã sửa tay hoặc nhân viên tự chấm công.
+        Tích ca nào thì ca đó bị ghi đè theo roster, không tích thì giữ nguyên.
+        <b id="ros-conflict-other">0</b> ca còn lại áp dụng bình thường.
+      </div>
+      <div id="ros-conflict-list"></div>
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <button onclick="cm('m-ros-conflict')" style="padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:#f9fafb;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">Huỷ</button>
+        <button onclick="rosConfirmConflicts()" style="flex:1;padding:12px;border-radius:12px;border:none;background:var(--red);color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit">Áp dụng</button>
       </div>
     </div>
   </div>
@@ -832,6 +851,8 @@ function toast(msg,kind,ms){
 
 // Small "Saving…" pill, shown while any background write is still in flight.
 var WRITE_INFLIGHT=0;
+var ATT_LAST_WRITE=0;        // last attendance write, so a refresh cannot undo it
+var ATT_COOLDOWN=15000;      // Apps Script needs a few seconds to commit
 function writeStart(){ WRITE_INFLIGHT++; syncSavePill(); }
 function writeEnd(){ WRITE_INFLIGHT=Math.max(0,WRITE_INFLIGHT-1); syncSavePill(); }
 function syncSavePill(){
@@ -845,7 +866,10 @@ function syncSavePill(){
 
 // Fire-and-forget write. The UI has already been updated optimistically, so this
 // only has to report failure — onFail should undo whatever the caller did locally.
+var ATT_WRITES=/^(checkIn|checkOut|requestAttendance|approveAttendance|modifyAttendance|deleteAttendance|attendanceBatch|addShiftApproved|rosterApply)$/;
+
 function apiWrite(action,params,onFail){
+  if(ATT_WRITES.test(action)) ATT_LAST_WRITE=Date.now();
   writeStart();
   return api(action,params).then(function(r){
     writeEnd();
@@ -868,6 +892,7 @@ function attendanceBatch(op,ids,onDone){
     apiWrite(single,{id:ids[0],actingUser:acting}).then(function(r){ if(onDone) onDone(!!(r&&r.ok)); });
     return;
   }
+  ATT_LAST_WRITE=Date.now();
   writeStart();
   api('attendanceBatch',{op:op,ids:ids.join(','),actingUser:acting}).then(function(r){
     if(r&&r.ok){ writeEnd(); if(onDone) onDone(true); return; }
@@ -1121,7 +1146,15 @@ function adoptBootstrap(d){
   // Only replace a list when the server actually sent rows.
   function keep(list){ return Array.isArray(list) && list.length; }
 
-  if(keep(d.attendance)) ATTENDANCE=d.attendance.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
+  // Attendance is the one list the user edits optimistically, so a background
+  // refresh must not overwrite an approval or a time change that the server has
+  // not finished writing yet. Revenue has had this guard since 1.3.1; without
+  // the same guard here an approve or a day edit silently reverted as soon as
+  // the tab regained focus.
+  var writing = WRITE_INFLIGHT > 0 || (Date.now() - ATT_LAST_WRITE) < ATT_COOLDOWN;
+  if(keep(d.attendance) && !writing){
+    ATTENDANCE=d.attendance.map(function(a){return Object.assign({},a,{date:safeDate(a.date)});});
+  }
   if(keep(d.users))      ALL_USERS_CACHE=d.users;
   if(keep(d.categories)) CATEGORIES=d.categories;
   if(keep(d.suppliers))  SUPPLIERS_CACHE=d.suppliers;
@@ -1131,7 +1164,7 @@ function adoptBootstrap(d){
   // A section that came back empty is left out of the write, so a good cached
   // copy survives a partial failure instead of being overwritten by nothing.
   try{
-    if(keep(ATTENDANCE))      localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
+    if(keep(ATTENDANCE) && !writing) localStorage.setItem('wr_att',JSON.stringify(ATTENDANCE));
     if(keep(ALL_USERS_CACHE)) localStorage.setItem('wr_usr',JSON.stringify(ALL_USERS_CACHE));
     if(keep(CATEGORIES))      localStorage.setItem('wr_cat',JSON.stringify(CATEGORIES));
     if(keep(d.revenue)||keep(d.expenses)||keep(d.vege)||keep(d.balances)){
@@ -1262,8 +1295,8 @@ function gp(id,title){
 function initPayrollPage(){
   renderPayroll();
   if(!rosCanManage()) return;
-  if(ROSTER_LOADED){ renderRosterSummary(); rosAutoGenerate(); }
-  else loadRoster(function(){ rosAutoGenerate(); });
+  if(ROSTER_LOADED) renderRosterSummary();
+  else loadRoster();
 }
 
 // ════ DASHBOARD ════
@@ -1576,7 +1609,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.5.4';
+var APP_VER='1.6.0';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -2064,7 +2097,6 @@ function submitRequest(){
 
 var ROSTER=[];                 // [{username,dow,checkIn,checkOut}] — dow: 0=Sun..6=Sat
 var ROSTER_LOADED=false;
-var ROSTER_GEN_TRIED={};       // weekStart -> true, so we ask the server once per session
 // Monday-first display order mapped onto JS getDay() numbers.
 var ROS_DOW=[{d:1,n:'Mon'},{d:2,n:'Tue'},{d:3,n:'Wed'},{d:4,n:'Thu'},
              {d:5,n:'Fri'},{d:6,n:'Sat'},{d:0,n:'Sun'}];
@@ -2275,54 +2307,132 @@ function rosClearAll(){
   });
 }
 
-// Merge server-created rows into the local cache without a full refetch.
+// Fold rows the server just wrote into the local cache, replacing any row that
+// already carries the same id.
 function rosAbsorb(rows){
   if(!rows||!rows.length) return 0;
-  var have={};
-  ATTENDANCE.forEach(function(a){ have[a.id]=true; });
-  var fresh=rows.filter(function(r){return !have[r.id];});
+  var byId={};
+  rows.forEach(function(r){ byId[r.id]=Object.assign({},r,{date:safeDate(r.date)}); });
+  ATTENDANCE=ATTENDANCE.map(function(a){ return byId[a.id] ? (delete byId[a.id], byId[a.id]) : a; });
+  var fresh=Object.keys(byId).map(function(k){return byId[k];});
   if(fresh.length) ATTENDANCE=ATTENDANCE.concat(fresh);
-  return fresh.length;
+  return rows.length;
 }
 
-// Ask the server to materialise a week. Silent on the quiet paths — the only
-// thing worth saying is "I just added shifts" or a real failure.
-function rosGenerate(weekStart,opts){
-  opts=opts||{};
-  if(!opts.force&&ROSTER_GEN_TRIED[weekStart]) return;
-  ROSTER_GEN_TRIED[weekStart]=true;
-  var p={weekStart:weekStart,actingUser:rosActing()};
-  if(opts.force) p.force='1';
-  if(opts.loud) writeStart();
-  api('generateRoster',p).then(function(r){
-    if(opts.loud) writeEnd();
-    if(!r||!r.ok){
-      if(opts.loud) toast((r&&r.msg)||'Could not generate — is Code.gs up to date in Apps Script?','err',4200);
-      ROSTER_GEN_TRIED[weekStart]=false;   // let a later attempt retry
-      return;
-    }
-    var n=rosAbsorb(r.rows);
-    if(n){ renderPayroll(); renderPayrollCal(); renderStaffDash(); toast('Created '+n+' shift'+(n===1?'':'s')+' from roster','ok',3000); }
-    else if(opts.loud){
-      toast(r.skippedWeek?'This week was already generated':(r.msg||'Nothing to create'),'',3000);
-    }
-  });
+// A shift the roster produced and nobody has touched since. Editing one through
+// the payroll screen sets its status to Modified, which is what takes it out of
+// this set and makes Apply ask before overwriting it.
+function rosIsUntouched(a){
+  return a && a.note==='Rostered' && a.status!=='Modified';
 }
 
-// Fire on entering Payroll: this week and next, so the roster is always a week ahead.
-function rosAutoGenerate(){
-  if(!rosCanManage()||!ROSTER_LOADED||!ROSTER.length) return;
-  var wk=rosWeekStart();
-  rosGenerate(wk);
-  rosGenerate(rosAddDays(wk,7));
+// Work out what Apply would do to a week, from data already in memory.
+//   add      — the roster wants a shift and there is none
+//   refresh  — an untouched roster shift whose times no longer match the roster
+//   conflict — a shift that was added or edited by hand; the user decides
+//   同 unchanged shifts are left out entirely
+function rosPlan(weekStart){
+  var plan={add:[],refresh:[],conflict:[],same:0};
+  if(!ROSTER.length) return plan;
+
+  var byDow={};
+  ROSTER.forEach(function(t){ (byDow[t.dow]=byDow[t.dow]||[]).push(t); });
+
+  for(var d=0; d<7; d++){
+    var ds=rosAddDays(weekStart,d);
+    var dow=safeNewDate(ds).getDay();
+    (byDow[dow]||[]).forEach(function(t){
+      var existing=null;
+      ATTENDANCE.forEach(function(a){
+        if(a.username===t.username && a.date===ds) existing=a;
+      });
+      var op={username:t.username,date:ds,checkIn:t.checkIn,checkOut:t.checkOut};
+      if(!existing){ plan.add.push(op); return; }
+      if(!rosIsUntouched(existing)){
+        plan.conflict.push(Object.assign({},op,{id:existing.id,existing:existing}));
+        return;
+      }
+      if(existing.checkIn===t.checkIn && existing.checkOut===t.checkOut &&
+         existing.status==='Approved'){ plan.same++; return; }
+      plan.refresh.push(Object.assign({},op,{id:existing.id}));
+    });
+  }
+  return plan;
 }
 
-// Manual button: regenerate the week the calendar is showing, past dates excluded.
-function rosGenerateManual(){
-  if(!ROSTER.length){ showMsg('ros-msg','err','No roster set up yet'); return; }
+// Apply the roster to the week the payroll calendar is showing.
+function rosApplyWeek(){
+  if(!rosCanManage()) return;
+  if(!ROSTER.length){ toast('No roster set up yet','err',3500); return; }
   var wk=rosWeekStart(PAYROLL_SEL_DATE);
-  cm('m-roster');
-  rosGenerate(wk,{force:true,loud:true});
+  var plan=rosPlan(wk);
+
+  if(!plan.add.length && !plan.refresh.length && !plan.conflict.length){
+    toast('This week already matches the roster','ok',3000); return;
+  }
+  if(plan.conflict.length){ rosAskConflicts(wk,plan); return; }
+  rosSend(wk,plan,[]);
+}
+
+// Conflicts are shown one by one with a tick box, because overwriting a shift
+// somebody edited on purpose is the one thing this button must never do quietly.
+var ROS_PENDING=null;
+function rosAskConflicts(wk,plan){
+  ROS_PENDING={wk:wk,plan:plan};
+  var box=g('ros-conflict-list');
+  box.innerHTML=plan.conflict.map(function(c,i){
+    var ex=c.existing, who=(ALL_USERS_CACHE.find(function(u){return u.username===c.username;})||{}).fullname||c.username;
+    var tag = ex.status==='Modified' ? 'đã sửa tay'
+            : ex.note==='Rostered' ? 'từ roster'
+            : ex.checkIn && !ex.checkOut ? 'đang làm' : 'thêm tay / tự chấm công';
+    return '<label style="display:flex;gap:9px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer">'+
+      '<input type="checkbox" data-cf="'+i+'" style="width:17px;height:17px;margin-top:2px;accent-color:var(--red)">'+
+      '<div style="flex:1;min-width:0">'+
+        '<div style="font-size:13px;font-weight:700">'+escHtmlPk(who)+' · '+escHtmlPk(safeNewDate(c.date).toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short'}))+'</div>'+
+        '<div style="font-size:11.5px;color:var(--text2);margin-top:2px">'+
+          'hiện tại <b>'+escHtmlPk(ex.checkIn||'—')+'–'+escHtmlPk(ex.checkOut||'—')+'</b> ('+tag+')'+
+          ' → roster <b>'+escHtmlPk(c.checkIn)+'–'+escHtmlPk(c.checkOut)+'</b>'+
+        '</div>'+
+      '</div></label>';
+  }).join('');
+  g('ros-conflict-count').textContent=plan.conflict.length;
+  g('ros-conflict-other').textContent=(plan.add.length+plan.refresh.length);
+  om('m-ros-conflict');
+}
+
+function rosConfirmConflicts(){
+  if(!ROS_PENDING) return;
+  var picked=[];
+  document.querySelectorAll('[data-cf]').forEach(function(el){
+    if(el.checked) picked.push(ROS_PENDING.plan.conflict[+el.dataset.cf]);
+  });
+  cm('m-ros-conflict');
+  rosSend(ROS_PENDING.wk,ROS_PENDING.plan,picked);
+  ROS_PENDING=null;
+}
+
+function rosSend(wk,plan,overwrite){
+  var ops=[];
+  plan.add.forEach(function(o){ ops.push({action:'add',username:o.username,date:o.date,checkIn:o.checkIn,checkOut:o.checkOut}); });
+  plan.refresh.forEach(function(o){ ops.push({action:'replace',id:o.id,username:o.username,date:o.date,checkIn:o.checkIn,checkOut:o.checkOut}); });
+  overwrite.forEach(function(o){ ops.push({action:'replace',id:o.id,username:o.username,date:o.date,checkIn:o.checkIn,checkOut:o.checkOut}); });
+  if(!ops.length){ toast('Nothing to apply','',3000); return; }
+
+  ATT_LAST_WRITE=Date.now();
+  writeStart();
+  api('rosterApply',{ops:JSON.stringify(ops),actingUser:rosActing()}).then(function(r){
+    writeEnd();
+    ATT_LAST_WRITE=Date.now();
+    if(!r||!r.ok){ toast((r&&r.msg)||'Apply failed — is Code.gs up to date in Apps Script?','err',4500); return; }
+    rosAbsorb(r.rows);
+    renderPayroll(); renderPayrollCal(); renderStaffDash(); renderRosterSummary();
+    var bits=[];
+    if(r.added) bits.push('thêm '+r.added);
+    if(r.replaced) bits.push('cập nhật '+r.replaced);
+    var skipped=plan.conflict.length-overwrite.length;
+    if(skipped) bits.push('giữ nguyên '+skipped+' ca đã sửa tay');
+    toast('Áp dụng xong: '+bits.join(', '),'ok',4000);
+  });
 }
 
 // ── Admin Payroll ─────────────────────
@@ -3085,6 +3195,7 @@ function saveAddShift(){
 
   // addShiftApproved writes the row already approved — one request instead of the
   // request-then-approve pair. Falls back to the two-step flow on older backends.
+  ATT_LAST_WRITE=Date.now();
   writeStart();
   api('addShiftApproved',{username:username,date:PAYROLL_SEL_DATE,checkIn:ci,checkOut:co,note:note,rateMode:savRM,actingUser:acting}).then(function(r){
     if(r&&r.ok){
