@@ -1609,7 +1609,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.6.1';
+var APP_VER='1.6.2';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -2313,7 +2313,12 @@ function rosAbsorb(rows){
   if(!rows||!rows.length) return 0;
   var byId={};
   rows.forEach(function(r){ byId[r.id]=Object.assign({},r,{date:safeDate(r.date)}); });
-  ATTENDANCE=ATTENDANCE.map(function(a){ return byId[a.id] ? (delete byId[a.id], byId[a.id]) : a; });
+  ATTENDANCE=ATTENDANCE.map(function(a){
+    var hit=byId[a.id];
+    if(!hit) return a;
+    delete byId[a.id];
+    return hit;
+  });
   var fresh=Object.keys(byId).map(function(k){return byId[k];});
   if(fresh.length) ATTENDANCE=ATTENDANCE.concat(fresh);
   return rows.length;
@@ -2330,7 +2335,7 @@ function rosIsUntouched(a){
 //   add      — the roster wants a shift and there is none
 //   refresh  — an untouched roster shift whose times no longer match the roster
 //   conflict — a shift that was added or edited by hand; the user decides
-//   同 unchanged shifts are left out entirely
+//   unchanged shifts are left out entirely
 function rosPlan(weekStart){
   var plan={add:[],refresh:[],conflict:[],same:0};
   if(!ROSTER.length) return plan;
