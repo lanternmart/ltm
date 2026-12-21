@@ -402,7 +402,7 @@ input[type="date"],input[type="time"]{-webkit-appearance:none;appearance:none;ma
       <div class="scard" id="roster-card" style="display:none">
         <div class="scard-hd" style="display:flex;align-items:center;gap:8px">
           <span class="scard-title" style="flex:1">📋 Fixed Roster</span>
-          <button onclick="rosApplyWeek()" id="btn-ros-apply" style="padding:6px 12px;border-radius:10px;border:1px solid var(--green-b);background:var(--green-bg);color:var(--green);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Apply All</button>
+          <button onclick="rosApplyWeek()" id="btn-ros-apply" style="padding:6px 12px;border-radius:10px;border:1px solid var(--green-b);background:var(--green-bg);color:var(--green);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Apply Now</button>
           <button onclick="openRoster()" style="padding:6px 12px;border-radius:10px;border:none;background:var(--blue);color:#fff;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">Set up</button>
         </div>
         <div id="roster-summary" style="padding:4px 14px 14px"></div>
@@ -1609,7 +1609,7 @@ if(isIOS && !isStandalone && !localStorage.getItem('wr_install_dismissed')){
 
 // ════ SERVICE WORKER + ACTIVE VERSION CHECK ════
 // APP_VER must match version.json — update all three (sidebar tag, version.json, sw.js) per release
-var APP_VER='1.6.0';
+var APP_VER='1.6.1';
 var SW_REG=null;
 var UPDATE_PENDING=false;
 
@@ -2423,15 +2423,20 @@ function rosSend(wk,plan,overwrite){
   api('rosterApply',{ops:JSON.stringify(ops),actingUser:rosActing()}).then(function(r){
     writeEnd();
     ATT_LAST_WRITE=Date.now();
-    if(!r||!r.ok){ toast((r&&r.msg)||'Apply failed — is Code.gs up to date in Apps Script?','err',4500); return; }
+    if(!r||!r.ok){
+      var m=(r&&r.msg)||'';
+      if(/Unknown action/i.test(m)) m='Backend is out of date. In Apps Script: Deploy \u2192 Manage deployments \u2192 Edit \u2192 Version: New version \u2192 Deploy.';
+      toast(m||'Apply failed \u2014 check your connection','err',6000);
+      return;
+    }
     rosAbsorb(r.rows);
     renderPayroll(); renderPayrollCal(); renderStaffDash(); renderRosterSummary();
     var bits=[];
-    if(r.added) bits.push('thêm '+r.added);
-    if(r.replaced) bits.push('cập nhật '+r.replaced);
+    if(r.added) bits.push(r.added+' added');
+    if(r.replaced) bits.push(r.replaced+' updated');
     var skipped=plan.conflict.length-overwrite.length;
-    if(skipped) bits.push('giữ nguyên '+skipped+' ca đã sửa tay');
-    toast('Áp dụng xong: '+bits.join(', '),'ok',4000);
+    if(skipped) bits.push(skipped+' kept (hand-edited)');
+    toast('Applied: '+(bits.join(', ')||'nothing to change'),'ok',4000);
   });
 }
 
